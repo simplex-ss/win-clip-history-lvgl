@@ -665,7 +665,7 @@ static CardInfo *build_card(int visible_index,int entry_index){
   lv_obj_t *meta=mk_clean(col); lv_obj_set_flex_flow(meta,LV_FLEX_FLOW_ROW); lv_obj_set_style_pad_column(meta,8,0);
   lv_obj_set_height(meta,20); lv_obj_set_width(meta,lv_pct(100));
   char tbuf[64]; format_time_str(en->ts,tbuf,sizeof tbuf);
-  char mbuf[256]; snprintf(mbuf,sizeof mbuf,"%s • %zu chars",tbuf,utf8_count(en->text));
+  char mbuf[256]; snprintf(mbuf,sizeof mbuf,"%s  %zu chars",tbuf,utf8_count(en->text));
   info->meta_label=mk_label(meta,mbuf,f_meta,COL_META);
   info->pos_label=mk_label(meta,"#1",f_pos,COL_MUTED);
 
