@@ -1,0 +1,5 @@
+Material Symbols icons (delete, close) by Google,
+https://fonts.google.com/icons
+Licensed under the Apache License, Version 2.0:
+https://www.apache.org/licenses/LICENSE-2.0
+Files: delete.svg, close.svg (24px, outlined)

@@ -1,0 +1,4 @@
+lvgl/
+build/
+*.png
+src/ui/icons/*.png
