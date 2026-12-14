@@ -283,11 +283,100 @@ static bool run_with_stdin(char *const argv[],const char *text){
   int st=0; while(waitpid(pid,&st,0)<0&&errno==EINTR) {}
   return WIFEXITED(st)&&WEXITSTATUS(st)==0;
 }
-static bool clip_set(const char *text){
-  if(on_wayland()){ char *a[]={"wl-copy",NULL}; if(run_with_stdin(a,text)) return true; }
-  { char *a[]={"xclip","-selection","clipboard","-i",NULL}; if(run_with_stdin(a,text)) return true; }
-  { char *a[]={"xsel","--clipboard","--input",NULL}; if(run_with_stdin(a,text)) return true; }
+/* Run argv with no stdin (stdout/stderr to /dev/null), true on exit 0. */
+static bool run_argv(char *const argv[]){
+  pid_t pid=fork(); if(pid<0) return false;
+  if(pid==0){
+    int dn=open("/dev/null",2);
+    if(dn>=0){ dup2(dn,0); dup2(dn,1); dup2(dn,2); }
+    execvp(argv[0],argv); _exit(127);
+  }
+  int st=0; while(waitpid(pid,&st,0)<0&&errno==EINTR) {}
+  return WIFEXITED(st)&&WEXITSTATUS(st)==0;
+}
+/* Paste chords: normal apps Ctrl+V, terminals Ctrl+Shift+V (Ctrl+V is
+ * quoted-insert in shells), xterm Shift+Insert. */
+enum { CHORD_CTRL_V, CHORD_CTRL_SHIFT_V, CHORD_SHIFT_INSERT };
+static int classify_chord(const char *cls){
+  char buf[128]; size_t i; if(!cls) return CHORD_CTRL_V;
+  for(i=0;cls[i]&&i<sizeof(buf)-1;i++) buf[i]=tolower((unsigned char)cls[i]); buf[i]=0;
+  if(!strcmp(buf,"xterm")||!strcmp(buf,"uxterm")) return CHORD_SHIFT_INSERT;
+  if(!strcmp(buf,"foot")) return CHORD_CTRL_SHIFT_V;
+  static const char *terms[]={"kitty","gnome-terminal","xfce4-terminal","alacritty","konsole","wezterm","ghostty","tilix","terminator","ptyxis","gnome-console","kgx","cool-retro-term",NULL};
+  for(int t=0;terms[t];t++) if(strstr(buf,terms[t])) return CHORD_CTRL_SHIFT_V;
+  return CHORD_CTRL_V;
+}
+/* WM_CLASS of the focused window via XGetInputFocus (xdotool
+ * getwindowfocus) + xprop -id WM_CLASS: needs no WM/EWMH support
+ * (getactivewindow does). Returns malloc'd last quoted string. */
+static char *focused_window_class(void){
+  char *a[]={"xdotool","getwindowfocus",NULL};
+  char *id=run_get_impl(a); if(!id) return NULL;
+  size_t n=strlen(id); while(n>0&&isspace((unsigned char)id[n-1])) id[--n]=0;
+  if(!*id){ free(id); return NULL; }
+  char *b[]={"xprop","-id",id,"WM_CLASS",NULL};
+  char *out=run_get_impl(b); free(id); if(!out) return NULL;
+  char *last=strrchr(out,'"');
+  if(last&&last!=out){ *last=0; char *prev=strrchr(out,'"');
+    if(prev){ char *cls=xstrdup(prev+1); free(out); return cls; } }
+  free(out); return NULL;
+}
+/* Focused-window class captured just before the panel shows (while
+ * the user's app still has focus). Post-hide detection alone is racy:
+ * WM-less sessions may not restore focus to the previous window. */
+static char *g_focus_class_cache=NULL;
+static int focused_chord(void){
+  if(on_wayland()) return CHORD_CTRL_V;
+  if(g_focus_class_cache) return classify_chord(g_focus_class_cache);
+  /* Panel may still be focused right after hiding; wait until focus
+   * settles on a non-panel window before classifying it. */
+  for(int i=0;i<6;i++){
+    char *cls=focused_window_class();
+    if(cls){
+      char buf[128]; size_t j; for(j=0;cls[j]&&j<sizeof(buf)-1;j++) buf[j]=tolower((unsigned char)cls[j]); buf[j]=0;
+      if(!strstr(buf,"win-clip")){ int c=classify_chord(cls); free(cls); return c; }
+      free(cls);
+    }
+    struct timespec ts={0,100*1000*1000}; nanosleep(&ts,NULL);
+  }
+  return CHORD_CTRL_V;
+}
+static const char *chord_key(int c){
+  return c==CHORD_CTRL_SHIFT_V?"ctrl+shift+v":c==CHORD_SHIFT_INSERT?"shift+Insert":"ctrl+v";
+}
+/* Send ONE paste chord (instant whole-clipboard paste by the receiving
+ * app) via the first tool that succeeds: ydotool (kernel uinput, works
+ * on X11+Wayland incl. GNOME where wtype fails) -> wtype -> xdotool.
+ * Symbolic chord syntax is what ydotool 0.1.x (Ubuntu 24.04) accepts. */
+static bool send_paste_chord(const char *forced,const char *const *order,int norder){
+  int chord=focused_chord(); const char *key=chord_key(chord);
+  for(int i=0;i<norder;i++){
+    const char *tool=(forced&&*forced)?forced:order[i];
+    bool ok=false;
+    if(!strcmp(tool,"ydotool")){ char *a[]={"ydotool","key","--delay","0",(char*)key,NULL}; ok=run_argv(a); }
+    else if(!strcmp(tool,"wtype")){
+      char *a1[]={"wtype","-M","ctrl","-k","v","-m","ctrl",NULL};
+      char *a2[]={"wtype","-M","ctrl","-M","shift","-k","v","-m","shift","-m","ctrl",NULL};
+      char *a3[]={"wtype","-M","shift","-k","Insert","-m","shift",NULL};
+      ok=run_argv(chord==CHORD_CTRL_SHIFT_V?a2:chord==CHORD_SHIFT_INSERT?a3:a1);
+    }
+    else if(!strcmp(tool,"xdotool")){ char *a[]={"xdotool","key","--clearmodifiers",(char*)key,NULL}; ok=run_argv(a); }
+    if(ok){ fprintf(stderr,"win-clip-history-lvgl: pasted instantly via %s (%s)\n",tool,key); fflush(stderr); return true; }
+  }
   return false;
+}
+static bool clip_set(const char *text){
+  if(on_wayland()){ char *a[]={"wl-copy",NULL}; return run_with_stdin(a,text); }
+  bool ok=false;
+  { char *a[]={"xclip","-selection","clipboard","-i",NULL}; ok=run_with_stdin(a,text); }
+  if(!ok){ char *a[]={"xsel","--clipboard","--input",NULL}; ok=run_with_stdin(a,text); }
+  if(ok){
+    /* Mirror into PRIMARY too (best effort): xterm's Shift+Insert
+     * paste reads PRIMARY, not CLIPBOARD; middle-click uses PRIMARY. */
+    char *a[]={"xclip","-selection","primary","-i",NULL};
+    if(!run_with_stdin(a,text)){ char *b[]={"xsel","--primary","--input",NULL}; run_with_stdin(b,text); }
+  }
+  return ok;
 }
 static int typing_delay_ms(const char *text){ size_t n=utf8_count(text); if(n<=300) return 5; if(n<=2000) return 2; return 0; }
 static bool inject_text(const char *text){
@@ -295,10 +384,20 @@ static bool inject_text(const char *text){
   char delay[16]; snprintf(delay,sizeof delay,"%d",typing_delay_ms(text));
   const char *forced=getenv("WIN_CLIP_INJECT_TOOL");
   char fbuf[32]; if(forced){ size_t i; for(i=0;forced[i]&&i<31;i++) fbuf[i]=tolower((unsigned char)forced[i]); fbuf[i]=0; forced=fbuf; }
-  const char *order_wl[]={"wtype","ydotool","xdotool"};
+  const char *order_wl[]={"ydotool","wtype","xdotool"};
   const char *order_x[]={"ydotool","xdotool"};
   const char **order = (forced&&*forced)? NULL : (on_wayland()?order_wl:order_x);
   int norder = (forced&&*forced)?1:(on_wayland()?3:2);
+  /* Instant paste chord first (clipboard already set by caller); fall
+   * back to char-by-char typing only if every chord attempt fails.
+   * WIN_CLIP_PASTE_METHOD=chord|type|auto overrides. */
+  {
+    const char *meth=getenv("WIN_CLIP_PASTE_METHOD"); char mbuf[32]; mbuf[0]=0;
+    if(meth){ size_t i; for(i=0;meth[i]&&i<31;i++) mbuf[i]=tolower((unsigned char)meth[i]); mbuf[i]=0; }
+    int m_type=!strcmp(mbuf,"type"), m_chord=!strcmp(mbuf,"chord");
+    if(!m_type && send_paste_chord((forced&&*forced)?forced:NULL,order,norder)) return true;
+    if(m_chord) return false;
+  }
   for(int i=0;i<norder;i++){
     const char *tool = (forced&&*forced)?forced:order[i];
     bool ok=false;
@@ -312,7 +411,7 @@ static bool inject_text(const char *text){
 }
 static void *inject_thread(void *arg){
   char *text=(char*)arg;
-  struct timespec ts={0,250*1000*1000}; nanosleep(&ts,NULL);
+  struct timespec ts={0,180*1000*1000}; nanosleep(&ts,NULL);
   bool ok=inject_text(text);
   fprintf(stderr,"win-clip-history-lvgl: inject into focused app: %s (%zu chars)\n", ok?"ok":"FAILED (text is still on the clipboard — paste with Ctrl+V)", utf8_count(text));
   fflush(stderr); free(text); return NULL;
@@ -790,6 +889,15 @@ static void clear_all(void){
 }
 static void show_panel(void){
   g_filter[0]=0; g_filter_len=0; g_selected=0; g_clear_armed=false;
+  /* Capture target app's window class before we take focus. */
+  if(!on_wayland()){
+    char *cls=focused_window_class();
+    if(cls){
+      char buf[128]; size_t j; for(j=0;cls[j]&&j<sizeof(buf)-1;j++) buf[j]=tolower((unsigned char)cls[j]); buf[j]=0;
+      if(!strstr(buf,"win-clip")){ free(g_focus_class_cache); g_focus_class_cache=cls; cls=NULL; }
+      free(cls);
+    }
+  }
   refresh_ui();
   SDL_Window *w=get_sdl_window();
   if(w){ SDL_ShowWindow(w); SDL_RaiseWindow(w); }

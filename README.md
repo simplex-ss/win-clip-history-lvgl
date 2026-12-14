@@ -26,11 +26,14 @@ types it directly into the app you were using (after the panel closes).
   never over the text — and the outer list has a proper draggable
   scrollbar in a separate 12px gutter column.
 - **Material icons** — Google Material Symbols outlined `delete` and
-  `close` (Apache-2.0, attribution in `src/ui/icons/`), rasterised to 48px
-  and embedded as LVGL images, shown at 22px/18px and recolourable.
-- **Direct typing on select** — `wtype`/`ydotool`/`xdotool` (by session),
-  delay scaled by length; opt out with `WIN_CLIP_NO_INJECT=1`, force a
-  backend with `WIN_CLIP_INJECT_TOOL=wtype|ydotool|xdotool`.
+  `close` (Apache-2.0, attribution in `src/ui/icons/`), rasterised to 96px
+  and embedded as LVGL images, shown at 26px/24px and recolourable.
+- **Instant paste on select** — the entry is copied, then a single paste
+  chord is sent (`Ctrl+V`, `Ctrl+Shift+V` in terminals, `Shift+Insert` in
+  xterm; chosen from the focused window captured before the panel showed)
+  via `ydotool`/`wtype`/`xdotool`, falling back to character typing only if
+  the chord fails. `WIN_CLIP_PASTE_METHOD=chord|type` overrides,
+  `WIN_CLIP_NO_INJECT=1` disables, `WIN_CLIP_INJECT_TOOL=...` forces a backend.
 - **Clear all** (two-step confirm, auto-disarms after 3s), **per-item
   trash delete**, close button.
 - **Keyboard-first** — `↑`/`↓`/`PgUp`/`PgDn` move (auto-scrolls), `Enter`
